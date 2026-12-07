@@ -132,7 +132,7 @@
       while (Date.now() < planDeadline) {
         await new Promise(resolve => setTimeout(resolve, 2500));
         const statusResponse = await fetchLimited(STUDIO + '/api/plan-status?id=' +
-          encodeURIComponent(planStart.jobId), { method: 'GET' }, 1024 * 1024);
+          encodeURIComponent(planStart.jobId), { method: 'GET' }, 20 * 1024 * 1024);
         const planStatus = JSON.parse(new TextDecoder().decode(statusResponse.bytes));
         if (planStatus.status === 'complete' && planStatus.plan) {
           plan = planStatus.plan;
