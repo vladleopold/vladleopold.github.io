@@ -112,15 +112,39 @@
       preview.width = source.width; preview.height = source.height;
       preview.getContext('2d').drawImage(source.composite, 0, 0);
       preview.style.display = 'block';
-      const request = JSON.stringify({ image: source.composite.toDataURL('image/png'),
+      const request = JSON.stringify({ canvas: { width: source.width, height: source.height },
+        image: source.composite.toDataURL('image/png'),
         layers: source.layers, description: motion,
         instructions: 'Preserve original draw order and all source layer pixels. Keep frame-zero setup pose. Return complete animated Spine scene. Do not fake 360-degree depth.' });
       if (request.length > 19 * 1024 * 1024) throw Error('PSD exceeds cloud planning limit');
-      message('Cloud animation in progress…');
-      const planResponse = await fetchLimited(STUDIO + '/api/plan', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: request
-      }, 20 * 1024 * 1024);
-      const plan = JSON.parse(new TextDecoder().decode(planResponse.bytes));
+      const requestId = crypto.randomUUID();
+      message('Cloud animation queued…');
+      const planStartResponse = await fetchLimited(STUDIO + '/api/plan-async', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'X-Request-ID': requestId },
+        body: request
+      }, 1024 * 1024);
+      const planStart = JSON.parse(new TextDecoder().decode(planStartResponse.bytes));
+      if (!planStart.jobId) throw Error(planStart.error?.message || 'Cloud planning could not be queued.');
+      const planDeadline = Date.now() + 20 * 60 * 1000 + 30 * 1000;
+      const planStartedAt = Date.now();
+      let plan = null;
+      while (Date.now() < planDeadline) {
+        await new Promise(resolve => setTimeout(resolve, 2500));
+        const statusResponse = await fetchLimited(STUDIO + '/api/plan-status?id=' +
+          encodeURIComponent(planStart.jobId), { method: 'GET' }, 1024 * 1024);
+        const planStatus = JSON.parse(new TextDecoder().decode(statusResponse.bytes));
+        if (planStatus.status === 'complete' && planStatus.plan) {
+          plan = planStatus.plan;
+          break;
+        }
+        if (planStatus.status === 'failed' || planStatus.error)
+          throw Error(planStatus.error?.message || 'Cloud planning failed.');
+        if (!['queued', 'running', 'pending', 'in_progress'].includes(planStatus.status))
+          throw Error('Cloud planner returned an unknown job status.');
+        message('AI planning… ' + Math.floor((Date.now() - planStartedAt) / 1000) + 's');
+      }
+      if (!plan) throw Error('Cloud planning exceeded the 20-minute 30-second job window.');
       if (!plan.scene || !Array.isArray(plan.scene.clips) || !plan.scene.clips.length)
         throw Error('Cloud did not return complete animation clips. No incomplete ZIP created.');
       if (plan.validation?.initialPosePreserved !== true || plan.validation?.drawOrderPreserved !== true)
